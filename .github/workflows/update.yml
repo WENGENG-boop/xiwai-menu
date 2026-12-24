@@ -1,0 +1,60 @@
+name: 更新菜单
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"      # 每 3 小时查一次学校官网
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: menu
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+
+      - name: 查官网并识别
+        run: python -u server.py --once || echo "::warning::这次有菜单没更新成功, 网页保留旧数据, 下次再试"
+
+      - name: 有新菜单才提交
+        run: |
+          changed=$(python - <<'EOF'
+          import json, subprocess
+          old = json.loads(subprocess.check_output(["git", "show", "HEAD:site/menu.json"]))
+          new = json.load(open("site/menu.json", encoding="utf8"))
+          print(int(old["articles"] != new["articles"]))
+          EOF
+          )
+          # 仓库 60 天没有提交, GitHub 会停掉定时任务; 寒暑假里每 20 天提交一次检查时间
+          age=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          if [ "$changed" = 1 ] || [ "$age" -ge 20 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add site
+            git commit -m "更新菜单数据" || exit 0
+            git pull --rebase
+            git push
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
